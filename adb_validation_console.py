@@ -20,19 +20,39 @@ from platform_tools import PlatformToolsManager, parse_devices, friendly_error
 from remote_browser import RemoteEntry, child_path, display_size, list_command, normalize_remote_path, parent_path, parse_long_listing, safe_push_target
 
 OUT = BASE / 'ADB_Output'
-BG = '#0C121A'
-SIDEBAR = '#101B27'
-PANEL = '#152331'
-CARD = '#1B2D3C'
-BORDER = '#2A4051'
-TEXT = '#EAF3F7'
-MUTED = '#9AB0BE'
-ACCENT = '#56C7DA'
-GREEN = '#52D5A4'
-AMBER = '#E8B86B'
-RED = '#F08080'
-UI_FONT = 'Segoe UI' if os.name == 'nt' else 'Helvetica Neue'
-MONO_FONT = 'Consolas' if os.name == 'nt' else 'Menlo'
+# "Pitlane" design direction (docs/design-direction/DIRECTIONS.md, direction C).
+# Tokens are WCAG-checked; risk is always shown by chip text, never colour alone.
+THEMES = {
+    'dark': dict(BG='#0B0D10', SIDEBAR='#0E1115', PANEL='#12151A', CARD='#171B21', BORDER='#262B33',
+                 INPUT_BORDER='#5A6573', TEXT='#E7EAEE', MUTED='#8E98A5', ACCENT='#8B95FF', ONACCENT='#0B0D10',
+                 GREEN='#3DD68C', AMBER='#F5A524', RED='#FF6B70', GREEN_BG='#11302A', AMBER_BG='#3A2A0E',
+                 RED_BG='#3F1A1D', CONSOLE='#080A0D', CONSOLE_TEXT='#D5DAE0'),
+    'light': dict(BG='#F6F7F9', SIDEBAR='#EEF0F3', PANEL='#FFFFFF', CARD='#EEF0F3', BORDER='#DCE0E6',
+                  INPUT_BORDER='#7A8594', TEXT='#111418', MUTED='#586270', ACCENT='#4450CC', ONACCENT='#FFFFFF',
+                  GREEN='#0F7A4A', AMBER='#8A5300', RED='#C42A30', GREEN_BG='#DDF4E9', AMBER_BG='#FBEBD0',
+                  RED_BG='#FBE3E4', CONSOLE='#FFFFFF', CONSOLE_TEXT='#111418'),
+}
+def _saved_theme():
+    try: return json.loads((BASE / 'adb_console_config.json').read_text(encoding='utf-8')).get('theme', 'dark')
+    except (OSError, ValueError, AttributeError): return 'dark'
+_theme = 'light' if '--light' in sys.argv else ('dark' if '--dark' in sys.argv else _saved_theme())
+if _theme not in THEMES: _theme = 'dark'
+globals().update(THEMES[_theme])
+# System fonts only (no bundled font files yet): the first installed family wins.
+UI_FONT = 'Segoe UI' if os.name == 'nt' else ('SF Pro Text' if sys.platform == 'darwin' else 'DejaVu Sans')
+MONO_FONT = 'Cascadia Mono' if os.name == 'nt' else ('Menlo' if sys.platform == 'darwin' else 'DejaVu Sans Mono')
+
+def risk_style(level):
+    """(label, foreground, background) for a risk chip."""
+    return {'SAFE': ('SAFE', GREEN, GREEN_BG), 'CAUTION': ('CAUTION', AMBER, AMBER_BG),
+            'DESTRUCTIVE': ('DESTRUCTIVE', RED, RED_BG)}.get(level, (level, MUTED, CARD))
+
+def log_level_tag(line):
+    """Logcat threadtime lines carry the level as the 5th token; return a Text tag name."""
+    parts = line.split(None, 5)
+    if len(parts) > 4 and len(parts[4]) == 1 and parts[4] in 'VDIWEF':
+        return 'lvl_' + ('E' if parts[4] == 'F' else parts[4])
+    return ''
 for folder in ('Bugreports','Logcat','Screenshots','ScreenRecords','Pulls','Reports','SupportBundle'):
     (OUT / folder).mkdir(parents=True, exist_ok=True)
 
@@ -66,23 +86,25 @@ class Tooltip:
         if self.popup or not self.text:return
         self.popup=tk.Toplevel(self.widget); self.popup.wm_overrideredirect(True)
         self.popup.wm_geometry(f'+{self.widget.winfo_rootx()+10}+{self.widget.winfo_rooty()+self.widget.winfo_height()+4}')
-        tk.Label(self.popup,text=self.text,bg='#f0f5f7',fg='#18242d',padx=8,pady=5,
-                 font=('Segoe UI',9),justify='left').pack()
+        tk.Label(self.popup,text=self.text,bg=CARD,fg=TEXT,padx=8,pady=5,highlightbackground=INPUT_BORDER,highlightthickness=1,
+                 font=(UI_FONT,9),justify='left').pack()
     def hide(self,event=None):
         if self.popup:self.popup.destroy(); self.popup=None
 
 class Dropdown(tk.Frame):
     def __init__(self,parent,variable,choices=(),width=26,on_select=None,background=CARD):
-        super().__init__(parent,bg=background,highlightbackground=BORDER,highlightthickness=1)
+        super().__init__(parent,bg=background,highlightbackground=INPUT_BORDER,highlightcolor=ACCENT,highlightthickness=1)
         self.variable=variable; self.choices=list(choices); self.on_select=on_select
-        self.label=tk.Label(self,textvariable=variable,bg=background,fg=TEXT,font=(UI_FONT,9),
-                            width=width,anchor='w',padx=8,pady=7,cursor='hand2',takefocus=1)
+        self.label=tk.Label(self,textvariable=variable,bg=background,fg=TEXT,font=(UI_FONT,10),
+                            width=width,anchor='w',padx=8,pady=4,cursor='hand2',takefocus=1)
         self.label.pack(side='left')
-        self.arrow=tk.Label(self,text='▾',bg=background,fg=MUTED,font=(UI_FONT,11),padx=7,cursor='hand2')
+        self.arrow=tk.Label(self,text='▾',bg=background,fg=MUTED,font=(UI_FONT,10),padx=7,cursor='hand2')
         self.arrow.pack(side='right')
-        self.menu=tk.Menu(self,tearoff=0)
+        self.menu=tk.Menu(self,tearoff=0,bg=PANEL,fg=TEXT,activebackground=ACCENT,activeforeground=ONACCENT,bd=0,font=(UI_FONT,10))
         for widget in (self,self.label,self.arrow): widget.bind('<Button-1>',self.show)
         self.label.bind('<Return>',self.show); self.label.bind('<space>',self.show)
+        self.label.bind('<FocusIn>',lambda e:self.configure(highlightbackground=ACCENT))
+        self.label.bind('<FocusOut>',lambda e:self.configure(highlightbackground=INPUT_BORDER))
     def __setitem__(self,key,value):
         if key!='values': raise KeyError(key)
         self.choices=list(value)
@@ -98,7 +120,7 @@ class Dropdown(tk.Frame):
         if self.on_select:self.on_select()
 
 class ScrollPane(ttk.Frame):
-    def __init__(self,parent,width=None,background=BG):
+    def __init__(self,parent,width=None,background=BG,pad=(20,16)):
         super().__init__(parent)
         self.canvas=tk.Canvas(self,background=background,highlightthickness=0,width=width or 1)
         self.scrollbar=ttk.Scrollbar(self,orient='vertical',command=self.canvas.yview,
@@ -106,7 +128,7 @@ class ScrollPane(ttk.Frame):
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
         self.canvas.pack(side='left',fill='both',expand=True)
         self.scrollbar.pack(side='right',fill='y')
-        self.content=tk.Frame(self.canvas,bg=background,padx=14,pady=14)
+        self.content=tk.Frame(self.canvas,bg=background,padx=pad[0],pady=pad[1])
         self.window=self.canvas.create_window((0,0),window=self.content,anchor='nw')
         self.content.bind('<Configure>',lambda e:self.canvas.configure(scrollregion=self.canvas.bbox('all')))
         self.canvas.bind('<Configure>',lambda e:self.canvas.itemconfigure(self.window,width=e.width))
@@ -148,104 +170,125 @@ class App(tk.Tk):
     def _style(self):
         s = ttk.Style(self)
         s.theme_use('clam')
-        s.configure('.', background=BG, foreground=TEXT, fieldbackground=PANEL, font=(UI_FONT,10))
+        f=(UI_FONT,10)
+        s.configure('.', background=BG, foreground=TEXT, fieldbackground=PANEL, font=f, bordercolor=BORDER, focuscolor=ACCENT)
         s.configure('TFrame', background=BG)
         s.configure('TLabel', background=BG, foreground=TEXT)
-        s.configure('TButton', background=CARD, foreground=TEXT, padding=(13,9), borderwidth=0, font=(UI_FONT,10,'bold'))
-        s.map('TButton', background=[('active','#28475A')])
-        s.configure('Accent.TButton', background='#147B91', foreground='white', padding=(14,10))
-        s.map('Accent.TButton', background=[('active','#1A9AB1')])
-        s.configure('Danger.TButton', background='#703C43', foreground='white', padding=(13,9))
-        s.configure('Caution.TButton', background='#67502B', foreground='white', padding=(13,9))
-        s.configure('Quiet.TButton', background=PANEL, foreground=MUTED, padding=(10,7), font=(UI_FONT,9))
-        s.map('Quiet.TButton', background=[('active',CARD)])
-        s.configure('TEntry', padding=6, fieldbackground=PANEL, foreground=TEXT)
-        s.configure('TCombobox', padding=6, fieldbackground=PANEL, foreground=TEXT)
-        s.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=30)
-        s.configure('Treeview.Heading', background=CARD, foreground=TEXT)
-        s.configure('Dark.Vertical.TScrollbar',background=BORDER,troughcolor=SIDEBAR,
-                    arrowcolor=MUTED,bordercolor=SIDEBAR,darkcolor=BORDER,lightcolor=BORDER,
+        # default = outlined; primary = filled accent (one per view); caution/danger = coloured text on outline
+        base=dict(background=PANEL, foreground=TEXT, padding=(12,5), borderwidth=1, bordercolor=INPUT_BORDER,
+                  lightcolor=PANEL, darkcolor=PANEL, focuscolor=ACCENT, relief='flat', font=f)
+        s.configure('TButton', **base)
+        s.map('TButton', background=[('active',CARD)], bordercolor=[('focus',ACCENT),('active',MUTED)])
+        s.configure('Accent.TButton', **{**base,'background':ACCENT,'foreground':ONACCENT,'bordercolor':ACCENT,'lightcolor':ACCENT,'darkcolor':ACCENT,'font':(UI_FONT,10,'bold')})
+        s.map('Accent.TButton', background=[('active',ACCENT)], bordercolor=[('focus',TEXT)])
+        s.configure('Danger.TButton', **{**base,'foreground':RED})
+        s.configure('Caution.TButton', **{**base,'foreground':AMBER})
+        s.configure('Quiet.TButton', **{**base,'background':BG,'bordercolor':BORDER,'lightcolor':BG,'darkcolor':BG,'foreground':MUTED,'padding':(9,3),'font':(UI_FONT,9)})
+        s.map('Quiet.TButton', background=[('active',CARD)], foreground=[('active',TEXT)], bordercolor=[('focus',ACCENT)])
+        s.configure('TEntry', padding=5, fieldbackground=PANEL, foreground=TEXT, bordercolor=INPUT_BORDER, lightcolor=INPUT_BORDER, darkcolor=INPUT_BORDER, insertcolor=TEXT)
+        s.map('TEntry', bordercolor=[('focus',ACCENT)], lightcolor=[('focus',ACCENT)], darkcolor=[('focus',ACCENT)])
+        s.configure('TCombobox', padding=5, fieldbackground=PANEL, foreground=TEXT)
+        s.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28, borderwidth=0, font=f)
+        s.map('Treeview', background=[('selected',CARD)], foreground=[('selected',TEXT)])
+        s.configure('Treeview.Heading', background=SIDEBAR, foreground=MUTED, borderwidth=0, padding=(8,5), font=(UI_FONT,9,'bold'))
+        s.configure('Dark.Vertical.TScrollbar',background=BORDER,troughcolor=BG,
+                    arrowcolor=MUTED,bordercolor=BG,darkcolor=BORDER,lightcolor=BORDER,
                     relief='flat',borderwidth=0,width=9)
-        s.map('Dark.Vertical.TScrollbar',background=[('active','#3D6173')])
-        s.configure('TCheckbutton',background=PANEL,foreground=MUTED,font=(UI_FONT,9))
+        s.map('Dark.Vertical.TScrollbar',background=[('active',INPUT_BORDER)])
+        s.configure('TCheckbutton',background=BG,foreground=MUTED,font=(UI_FONT,9))
+        s.map('TCheckbutton',foreground=[('active',TEXT)],background=[('active',BG)])
+        s.configure('TRadiobutton',background=BG,foreground=TEXT,font=f)
+        s.map('TRadiobutton',background=[('active',BG)])
+        s.configure('TPanedwindow',background=BORDER)
 
     def _layout(self):
-        header=tk.Frame(self,bg=SIDEBAR,padx=22,pady=15); header.pack(fill='x')
-        mark=tk.Label(header,text='AV',bg='#147B91',fg='white',width=3,height=2,font=(UI_FONT,13,'bold'))
-        mark.pack(side='left',padx=(0,13))
-        brand=tk.Frame(header,bg=SIDEBAR); brand.pack(side='left')
-        tk.Label(brand,text='ADB Validation Console',bg=SIDEBAR,fg=TEXT,font=(UI_FONT,16,'bold')).pack(anchor='w')
-        tk.Label(brand,text='DEVICE OPERATIONS  /  AUTOMOTIVE VALIDATION',bg=SIDEBAR,fg=MUTED,font=(UI_FONT,8,'bold')).pack(anchor='w',pady=(2,0))
+        header=tk.Frame(self,bg=SIDEBAR,padx=16,pady=8); header.pack(fill='x')
+        tk.Label(header,text='ADB',bg=ACCENT,fg=ONACCENT,font=(MONO_FONT,10,'bold'),padx=7,pady=2).pack(side='left',padx=(0,10))
+        tk.Label(header,text='ADB Validation Console',bg=SIDEBAR,fg=TEXT,font=(UI_FONT,12,'bold')).pack(side='left')
         controls=tk.Frame(header,bg=SIDEBAR); controls.pack(side='right')
         self.status = tk.StringVar(value='SEARCHING')
         self.connection_state=tk.StringVar(value='NO DEVICE')
-        self._pill(controls,self.status,ACCENT).pack(side='left',padx=(0,8))
-        self._pill(controls,self.connection_state,AMBER).pack(side='left',padx=(0,14))
+        self._pill(controls,self.status,ACCENT).pack(side='left',padx=(0,6))
+        self._pill(controls,self.connection_state,AMBER).pack(side='left',padx=(0,12))
         self.device_var = tk.StringVar(value='No devices detected')
-        self.selector = Dropdown(controls,self.device_var,width=28,on_select=self._device_selected)
+        self.selector = Dropdown(controls,self.device_var,width=28,on_select=self._device_selected,background=PANEL)
         self.selector.pack(side='left',padx=(0,8))
-        ttk.Button(controls,text='Refresh',command=self.refresh_devices,style='Quiet.TButton').pack(side='left')
-        strip=tk.Frame(self,bg=PANEL,padx=23,pady=10); strip.pack(fill='x')
+        ttk.Button(controls,text='Refresh  F5',command=self.refresh_devices,style='Quiet.TButton').pack(side='left')
+        tk.Frame(self,bg=BORDER,height=1).pack(fill='x')
+        strip=tk.Frame(self,bg=BG,padx=17,pady=6); strip.pack(fill='x')
         self.detail = tk.StringVar(value='No device selected  ·  Android —  ·  Build —  ·  Root —  ·  SELinux —')
-        tk.Label(strip,textvariable=self.detail,bg=PANEL,fg=MUTED,font=(UI_FONT,10),anchor='w').pack(fill='x')
+        tk.Label(strip,textvariable=self.detail,bg=BG,fg=MUTED,font=(MONO_FONT,9),anchor='w').pack(fill='x')
+        tk.Frame(self,bg=BORDER,height=1).pack(fill='x')
         self.preview=tk.StringVar(value='—')
-        footer=tk.Frame(self,bg=SIDEBAR,padx=20,pady=9); footer.pack(side='bottom',fill='x')
-        tk.Label(footer,text='COMMAND PREVIEW',bg=SIDEBAR,fg=ACCENT,font=(UI_FONT,8,'bold')).pack(side='left',padx=(0,12))
+        tk.Frame(self,bg=BORDER,height=1).pack(side='bottom',fill='x')
+        footer=tk.Frame(self,bg=SIDEBAR,padx=16,pady=6); footer.pack(side='bottom',fill='x')
+        tk.Label(footer,text='COMMAND',bg=SIDEBAR,fg=ACCENT,font=(MONO_FONT,9,'bold')).pack(side='left',padx=(0,12))
         self.preview_label=tk.Label(footer,textvariable=self.preview,bg=SIDEBAR,fg=MUTED,
-                                    font=(MONO_FONT,9),anchor='w',cursor='hand2')
+                                    font=(MONO_FONT,9),anchor='w',cursor='hand2',takefocus=1)
         self.preview_label.pack(side='left',fill='x',expand=True)
         self.preview_label.bind('<Button-1>',lambda e:self._copy_preview())
+        self.preview_label.bind('<Return>',lambda e:self._copy_preview())
         Tooltip(self.preview_label,'Click to copy the displayed ADB command')
         body = ttk.Panedwindow(self,orient='vertical'); body.pack(fill='both',expand=True)
         self.body=body
         upper = ttk.Frame(body); body.add(upper,weight=3)
-        self.sidepane=ScrollPane(upper,width=215,background=SIDEBAR); self.sidepane.pack(side='left',fill='y')
+        self.sidepane=ScrollPane(upper,width=208,background=SIDEBAR,pad=(8,6)); self.sidepane.pack(side='left',fill='y')
         self.mainpane=ScrollPane(upper,background=BG); self.mainpane.pack(side='left',fill='both',expand=True)
         sidebar=self.sidepane.content
         self.main=self.mainpane.content
         self.nav_buttons={}
-        nav_groups=[('WORKSPACE',['Dashboard','Connection','Device Info']),
-                    ('CAPTURE',['Logs','Files','Display']),
-                    ('SYSTEM',['Apps','Network','Bluetooth','Automotive','Diagnostics']),
-                    ('UTILITIES',['Shell','Favorites','History','Settings'])]
+        nav_groups=[('Workspace',['Dashboard','Connection','Device Info']),
+                    ('Capture',['Logs','Files','Display']),
+                    ('System',['Apps','Network','Bluetooth','Automotive','Diagnostics']),
+                    ('Utilities',['Shell','Favorites','History','Settings'])]
         for group,pages in nav_groups:
-            tk.Label(sidebar,text=group,bg=SIDEBAR,fg='#6F90A3',font=(UI_FONT,8,'bold'),anchor='w').pack(fill='x',padx=9,pady=(16,5))
+            tk.Label(sidebar,text=group.upper(),bg=SIDEBAR,fg=MUTED,font=(UI_FONT,9,'bold'),anchor='w').pack(fill='x',padx=8,pady=(14,4))
             for p in pages:
-                b=tk.Label(sidebar,text=p,anchor='w',bg=SIDEBAR,fg=MUTED,
-                           padx=13,pady=9,font=(UI_FONT,10),cursor='hand2')
+                # real focusable buttons: Tab / Space / Enter work, focus ring via highlight
+                b=tk.Button(sidebar,text=p,anchor='w',bg=SIDEBAR,fg=MUTED,activebackground=CARD,activeforeground=TEXT,
+                            relief='flat',bd=0,padx=10,pady=5,font=(UI_FONT,10),cursor='hand2',takefocus=1,
+                            highlightthickness=2,highlightbackground=SIDEBAR,highlightcolor=ACCENT,
+                            command=lambda x=p:self.show_page(x))
                 b.pack(fill='x',pady=1); self.nav_buttons[p]=b
-                b.bind('<Button-1>',lambda e,x=p:self.show_page(x))
-                b.bind('<Enter>',lambda e,w=b,x=p:w.configure(bg=CARD if self.page!=x else '#244456'))
+                b.bind('<Enter>',lambda e,w=b,x=p:w.configure(bg=CARD))
                 b.bind('<Leave>',lambda e,w=b,x=p:w.configure(bg=CARD if self.page==x else SIDEBAR))
-        lower=tk.Frame(body,bg=PANEL,padx=14,pady=10); body.add(lower,weight=2)
-        bar=tk.Frame(lower,bg=PANEL); bar.pack(fill='x')
-        tk.Label(bar,text='SESSION CONSOLE',bg=PANEL,fg=TEXT,font=(UI_FONT,10,'bold')).pack(side='left')
+        lower=tk.Frame(body,bg=BG,padx=14,pady=8); body.add(lower,weight=2)
+        bar=tk.Frame(lower,bg=BG); bar.pack(fill='x')
+        tk.Label(bar,text='SESSION CONSOLE',bg=BG,fg=MUTED,font=(UI_FONT,9,'bold')).pack(side='left')
         self.running = tk.StringVar(value='IDLE')
         self._pill(bar,self.running,GREEN).pack(side='left',padx=12)
         for title,cmd in [('Stop',self.stop),('Clear',self.clear_console),('Copy',self.copy_console),('Save',self.save_console),('Open output',lambda:self.open_folder(OUT))]:
             ttk.Button(bar,text=title,command=cmd,style='Quiet.TButton').pack(side='right',padx=2)
-        searchbar=tk.Frame(lower,bg=PANEL); searchbar.pack(fill='x',pady=(8,7))
-        tk.Label(searchbar,text='FIND',bg=PANEL,fg=MUTED,font=(UI_FONT,8,'bold')).pack(side='left')
-        self.search_var=tk.StringVar(); ttk.Entry(searchbar,textvariable=self.search_var,width=28).pack(side='left',padx=8)
+        searchbar=tk.Frame(lower,bg=BG); searchbar.pack(fill='x',pady=(6,6))
+        tk.Label(searchbar,text='Find',bg=BG,fg=MUTED,font=(UI_FONT,9)).pack(side='left')
+        self.search_var=tk.StringVar(); se=ttk.Entry(searchbar,textvariable=self.search_var,width=28); se.pack(side='left',padx=8)
+        se.bind('<Return>',lambda e:self.find_output())
         ttk.Button(searchbar,text='Next',command=self.find_output,style='Quiet.TButton').pack(side='left')
         self.autoscroll=tk.BooleanVar(value=True); ttk.Checkbutton(searchbar,text='Auto-scroll',variable=self.autoscroll).pack(side='left',padx=12)
         self.wrap=tk.BooleanVar(value=False); ttk.Checkbutton(searchbar,text='Wrap',variable=self.wrap,command=self.set_wrap).pack(side='left')
-        console_frame=tk.Frame(lower,bg='#080F17'); console_frame.pack(fill='both',expand=True)
-        self.console=tk.Text(console_frame,bg='#080F17',fg='#D9E8EF',insertbackground='white',
-                             font=(MONO_FONT,10),wrap='none',relief='flat',state='disabled',padx=12,pady=9)
+        self.counts=tk.StringVar(value='0 lines · 0 errors · 0 warnings')
+        tk.Label(searchbar,textvariable=self.counts,bg=BG,fg=MUTED,font=(MONO_FONT,9)).pack(side='right')
+        console_frame=tk.Frame(lower,bg=CONSOLE,highlightbackground=BORDER,highlightthickness=1); console_frame.pack(fill='both',expand=True)
+        self.console=tk.Text(console_frame,bg=CONSOLE,fg=CONSOLE_TEXT,insertbackground=TEXT,selectbackground=ACCENT,selectforeground=ONACCENT,
+                             font=(MONO_FONT,10),wrap='none',relief='flat',state='disabled',padx=12,pady=8,spacing1=1,spacing3=1)
         console_scroll=ttk.Scrollbar(console_frame,orient='vertical',command=self.console.yview,
                                       style='Dark.Vertical.TScrollbar')
         self.console.configure(yscrollcommand=console_scroll.set)
         self.console.pack(side='left',fill='both',expand=True); console_scroll.pack(side='right',fill='y')
         self.console.tag_config('cmd',foreground=ACCENT); self.console.tag_config('err',foreground=RED); self.console.tag_config('meta',foreground=MUTED)
+        for lvl,col in (('V',MUTED),('D',MUTED),('I',CONSOLE_TEXT),('W',AMBER),('E',RED)):
+            self.console.tag_config('lvl_'+lvl,foreground=col)
+        self.console.tag_raise('sel')
         self.show_page('Dashboard')
         self.after(150,lambda:self.body.sashpos(0,int(self.body.winfo_height()*0.63)))
 
     def _pill(self,parent,variable,color):
-        return tk.Label(parent,textvariable=variable,bg=CARD,fg=color,font=(UI_FONT,8,'bold'),padx=10,pady=6)
+        return tk.Label(parent,textvariable=variable,bg=PANEL,fg=color,font=(MONO_FONT,9,'bold'),padx=8,pady=3,
+                        highlightbackground=BORDER,highlightthickness=1)
 
     def _shortcuts(self):
         self.bind('<F5>',lambda e:self.refresh_devices())
+        self.bind('<Control-f>',lambda e:self.find_output())
         self.bind('<Control-l>',lambda e:self.clear_console())
         self.bind('<Control-k>',lambda e:self.show_page('Shell'))
         self.bind('<Control-s>',lambda e:self.save_console())
@@ -361,8 +404,13 @@ class App(tk.Tk):
         self.detail.set(f'Device: {serial}  ·  {ctype}  ·  Android: {vals[0] or "—"}  ·  Build: {vals[1] or "—"}  ·  Root: {root}  ·  SELinux: {vals[3] or "—"}')
 
     def _append(self,text,tag=''):
-        self.console.configure(state='normal'); self.console.insert('end',text,tag)
+        self.console.configure(state='normal')
+        if tag: self.console.insert('end',text,tag)
+        else:
+            for line in text.splitlines(True): self.console.insert('end',line,log_level_tag(line))
         self.console.configure(state='disabled')
+        if not getattr(self,'_counts_pending',False):
+            self._counts_pending=True; self.after(250,self._update_counts)
         if self.autoscroll.get(): self.console.see('end')
 
     def _finish(self,result,filtered=None,label=''):
@@ -467,42 +515,43 @@ class App(tk.Tk):
     def _clear_main(self):
         for w in self.main.winfo_children(): w.destroy()
     def title_in(self,title,subtitle=''):
-        tk.Label(self.main,text=title,bg=BG,fg=TEXT,font=(UI_FONT,22,'bold'),anchor='w').pack(fill='x',pady=(0,3))
-        if subtitle: tk.Label(self.main,text=subtitle,bg=BG,fg=MUTED,font=(UI_FONT,10),anchor='w',justify='left',wraplength=980).pack(fill='x',pady=(0,16))
+        tk.Label(self.main,text=title,bg=BG,fg=TEXT,font=(UI_FONT,16,'bold'),anchor='w').pack(fill='x',pady=(0,2))
+        if subtitle: tk.Label(self.main,text=subtitle,bg=BG,fg=MUTED,font=(UI_FONT,10),anchor='w',justify='left',wraplength=980).pack(fill='x',pady=(0,10))
     def section(self,title,subtitle=''):
-        head=tk.Frame(self.main,bg=BG); head.pack(fill='x',pady=(16,8))
-        tk.Label(head,text=title,bg=BG,fg=TEXT,font=(UI_FONT,12,'bold')).pack(anchor='w')
-        if subtitle: tk.Label(head,text=subtitle,bg=BG,fg=MUTED,font=(UI_FONT,9)).pack(anchor='w',pady=(3,0))
+        head=tk.Frame(self.main,bg=BG); head.pack(fill='x',pady=(14,6))
+        tk.Label(head,text=title.upper(),bg=BG,fg=MUTED,font=(UI_FONT,9,'bold')).pack(anchor='w')
+        if subtitle: tk.Label(head,text=subtitle,bg=BG,fg=MUTED,font=(UI_FONT,10)).pack(anchor='w',pady=(2,0))
+        tk.Frame(self.main,bg=BORDER,height=1).pack(fill='x',pady=(0,4))
     def row(self):
-        f=tk.Frame(self.main,bg=BG); f.pack(fill='x',pady=5); return f
+        f=tk.Frame(self.main,bg=BG); f.pack(fill='x',pady=3); return f
     def button(self,parent,text,fn,accent=False):
-        b=ttk.Button(parent,text=text,command=fn,style='Accent.TButton' if accent else 'TButton'); b.pack(side='left',padx=3,pady=3); return b
+        b=ttk.Button(parent,text=text,command=fn,style='Accent.TButton' if accent else 'TButton'); b.pack(side='left',padx=(0,6),pady=2); return b
     def presets(self,names):
+        """Quick checks as a table: Check · Command · Risk · Run (right-click toggles favourite)."""
         names=[n for n in names if n in COMMANDS]
         if not names:return
-        grid=tk.Frame(self.main,bg=BG); grid.pack(fill='x',pady=(2,5))
-        for col in range(3): grid.grid_columnconfigure(col,weight=1,uniform='command')
-        for i,name in enumerate(names):
-            c=COMMANDS[name]; color={'SAFE':GREEN,'CAUTION':AMBER,'DESTRUCTIVE':RED}[c.danger_level]
-            tile=tk.Frame(grid,bg=CARD,highlightbackground=BORDER,highlightthickness=1,padx=13,pady=10,cursor='hand2')
-            tile.grid(row=i//3,column=i%3,sticky='nsew',padx=4,pady=4)
-            top=tk.Frame(tile,bg=CARD); top.pack(fill='x')
-            title=tk.Label(top,text=name,bg=CARD,fg=TEXT,font=(UI_FONT,10,'bold'),anchor='w')
-            title.pack(side='left',fill='x',expand=True)
-            level=tk.Label(top,text=c.danger_level,bg=CARD,fg=color,font=(UI_FONT,7,'bold'))
-            level.pack(side='right')
+        table=tk.Frame(self.main,bg=PANEL,highlightbackground=BORDER,highlightthickness=1); table.pack(fill='x',pady=(2,6))
+        table.grid_columnconfigure(1,weight=1)
+        for col,label in enumerate(('Check','Command','Risk','')):
+            tk.Label(table,text=label.upper(),bg=SIDEBAR,fg=MUTED,font=(UI_FONT,9,'bold'),anchor='w',padx=10,pady=4).grid(row=0,column=col,sticky='nsew')
+        for i,name in enumerate(names,1):
+            c=COMMANDS[name]
+            label,fg,bg=risk_style(c.danger_level)
             raw='adb '+subprocess.list2cmdline(c.args)
-            raw_label=tk.Label(tile,text=raw if len(raw)<=42 else raw[:39]+'…',bg=CARD,fg=MUTED,font=(MONO_FONT,8),anchor='w',justify='left')
-            raw_label.pack(fill='x',pady=(7,0))
-            def run(event=None,n=name): self.run_preset(n)
-            def favorite(event=None,n=name): self.favorite(n)
-            for widget in (tile,top,title,level,raw_label):
-                widget.bind('<Button-1>',run)
-                widget.bind('<Button-3>',favorite)
-            Tooltip(tile,f'{raw}\nRight-click to toggle favorite')
+            if i>1: tk.Frame(table,bg=BORDER,height=1).grid(row=i*2-1,column=0,columnspan=4,sticky='ew')
+            r=i*2
+            title=tk.Label(table,text=name,bg=PANEL,fg=TEXT,font=(UI_FONT,10),anchor='w',padx=10,pady=5)
+            cmd=tk.Label(table,text=raw if len(raw)<=70 else raw[:67]+'…',bg=PANEL,fg=MUTED,font=(MONO_FONT,9),anchor='w',padx=10)
+            chip_cell=tk.Frame(table,bg=PANEL,padx=10); chip=tk.Label(chip_cell,text=label,bg=bg,fg=fg,font=(MONO_FONT,9,'bold'),padx=6,pady=1); chip.pack(anchor='w')
+            run=ttk.Button(table,text='Run',style='Quiet.TButton',command=lambda n=name:self.run_preset(n))
+            title.grid(row=r,column=0,sticky='nsew'); cmd.grid(row=r,column=1,sticky='nsew'); chip_cell.grid(row=r,column=2,sticky='nsew'); run.grid(row=r,column=3,padx=8,pady=3)
+            for widget in (title,cmd,chip_cell,chip):
+                widget.bind('<Button-3>',lambda e,n=name:self.favorite(n)); widget.bind('<Button-2>',lambda e,n=name:self.favorite(n))
+                widget.bind('<Double-1>',lambda e,n=name:self.run_preset(n))
+            Tooltip(title,f'{raw}\nRisk: {c.danger_level}. Right-click to toggle favourite')
     def field(self,parent,label,variable,width=30):
-        tk.Label(parent,text=label,bg=parent.cget('bg'),fg=MUTED,font=(UI_FONT,9)).pack(side='left',padx=(7,3))
-        e=ttk.Entry(parent,textvariable=variable,width=width); e.pack(side='left',padx=3); return e
+        tk.Label(parent,text=label,bg=parent.cget('bg'),fg=MUTED,font=(UI_FONT,10)).pack(side='left',padx=(0,4))
+        e=ttk.Entry(parent,textvariable=variable,width=width); e.pack(side='left',padx=(0,10)); return e
 
     def show_page(self,page):
         descriptions={
@@ -525,7 +574,8 @@ class App(tk.Tk):
         for name,button in self.nav_buttons.items():
             active=name==page
             button.configure(bg=CARD if active else SIDEBAR,fg=TEXT if active else MUTED,
-                             font=(UI_FONT,10,'bold' if active else 'normal'))
+                             font=(UI_FONT,10,'bold' if active else 'normal'),
+                             highlightbackground=CARD if active else SIDEBAR)
         self.after_idle(lambda p=page:self._reveal_nav(p))
         if page=='Dashboard':
             self.dashboard_page()
@@ -533,7 +583,7 @@ class App(tk.Tk):
         elif page=='Device Info':
             self.section('Identity and security','Collect a structured device profile, then inspect individual security signals.')
             r=self.row(); self.button(r,'Full Device Info',self.full_info,True)
-            self.info_box=tk.Text(self.main,height=12,bg=PANEL,fg=TEXT,font=(MONO_FONT,9),relief='flat',padx=10,pady=8)
+            self.info_box=tk.Text(self.main,height=12,bg=CONSOLE,fg=CONSOLE_TEXT,font=(MONO_FONT,10),relief='flat',padx=10,pady=8,highlightbackground=BORDER,highlightthickness=1,selectbackground=ACCENT,selectforeground=ONACCENT)
             self.info_box.pack(fill='x',pady=8)
             self.presets(['Check Root','Check SELinux','Verified Boot','VBMeta State','ADB Root','ADB Unroot'])
         elif page=='Logs': self.logs_page()
@@ -567,29 +617,29 @@ class App(tk.Tk):
             canvas.yview_moveto(max(0,(y-24)/total))
 
     def dashboard_page(self):
-        summary=tk.Frame(self.main,bg=BG); summary.pack(fill='x',pady=(0,12))
+        summary=tk.Frame(self.main,bg=BG); summary.pack(fill='x',pady=(0,6))
         for col in range(3): summary.grid_columnconfigure(col,weight=1,uniform='summary')
         cards=[('ADB ENGINE',self.status,ACCENT),('DEVICE STATE',self.connection_state,AMBER),
                ('DEFAULT TARGET',tk.StringVar(value=f"{self.config_data.data['target_ip']}:{self.config_data.data['target_port']}"),TEXT)]
         for col,(label,var,color) in enumerate(cards):
-            card=tk.Frame(summary,bg=PANEL,highlightthickness=1,highlightbackground=BORDER,padx=15,pady=12)
-            card.grid(row=0,column=col,sticky='nsew',padx=4)
-            tk.Label(card,text=label,bg=PANEL,fg=MUTED,font=(UI_FONT,8,'bold'),anchor='w').pack(fill='x')
-            tk.Label(card,textvariable=var,bg=PANEL,fg=color,font=(UI_FONT,13,'bold'),anchor='w').pack(fill='x',pady=(7,0))
+            card=tk.Frame(summary,bg=PANEL,highlightthickness=1,highlightbackground=BORDER,padx=14,pady=10)
+            card.grid(row=0,column=col,sticky='nsew',padx=(0 if col==0 else 5,0))
+            tk.Label(card,text=label,bg=PANEL,fg=MUTED,font=(UI_FONT,9,'bold'),anchor='w').pack(fill='x')
+            tk.Label(card,textvariable=var,bg=PANEL,fg=color,font=(MONO_FONT,12,'bold'),anchor='w').pack(fill='x',pady=(4,0))
         self.section('Start here','Connect a device, inspect its identity, and capture the evidence needed for a test run.')
         actions=tk.Frame(self.main,bg=BG); actions.pack(fill='x')
         for col in range(4): actions.grid_columnconfigure(col,weight=1,uniform='action')
-        action_items=[('01  CONNECT','Discover or connect a target',lambda:self.show_page('Connection')),
-                      ('02  DEVICE INFO','Read build and security details',self.full_info),
-                      ('03  LIVE LOGCAT','Watch device events',lambda:self.start_stream(['logcat'],kind='logcat')),
-                      ('04  SNAPSHOT','Save a validation report',self.snapshot)]
+        action_items=[('1  Connect','Discover or connect a target',lambda:self.show_page('Connection')),
+                      ('2  Device info','Read build and security details',self.full_info),
+                      ('3  Live logcat','Watch device events',lambda:self.start_stream(['logcat'],kind='logcat')),
+                      ('4  Snapshot','Save a validation report',self.snapshot)]
         for i,(title,subtitle,fn) in enumerate(action_items):
-            card=tk.Frame(actions,bg=CARD,highlightbackground=BORDER,highlightthickness=1,padx=14,pady=12,cursor='hand2')
-            card.grid(row=0,column=i,sticky='nsew',padx=4,pady=3)
-            a=tk.Label(card,text=title,bg=CARD,fg=ACCENT,font=(UI_FONT,10,'bold'),anchor='w')
-            b=tk.Label(card,text=subtitle,bg=CARD,fg=MUTED,font=(UI_FONT,9),anchor='w')
-            a.pack(fill='x'); b.pack(fill='x',pady=(8,0))
-            for widget in (card,a,b): widget.bind('<Button-1>',lambda e,command=fn:command())
+            # a real Button so the card is focusable and works with Enter / Space
+            btn=tk.Button(actions,text=f'{title}\n{subtitle}',justify='left',anchor='w',command=fn,bg=PANEL,fg=TEXT,
+                          activebackground=CARD,activeforeground=TEXT,relief='flat',bd=0,padx=12,pady=9,
+                          font=(UI_FONT,10),cursor='hand2',takefocus=1,highlightthickness=1,
+                          highlightbackground=BORDER,highlightcolor=ACCENT)
+            btn.grid(row=0,column=i,sticky='nsew',padx=(0 if i==0 else 5,0))
         self.section('Evidence and quick checks')
         self.presets(['Running Processes','Audio State','Bluetooth State','Dumpsys wifi','Car Service','Touchscreen'])
         r=self.row()
@@ -600,7 +650,7 @@ class App(tk.Tk):
 
     def connection_page(self):
         self.section('TCP/IP target','Your last target is stored locally and can be changed at any time.')
-        r=tk.Frame(self.main,bg=PANEL,padx=13,pady=12); r.pack(fill='x',pady=(0,8))
+        r=tk.Frame(self.main,bg=PANEL,highlightbackground=BORDER,highlightthickness=1,padx=12,pady=10); r.pack(fill='x',pady=(0,8))
         self.ip=tk.StringVar(value=self.config_data.data['target_ip']); self.port=tk.StringVar(value=self.config_data.data['target_port'])
         self.field(r,'IP',self.ip,20); self.field(r,'Port',self.port,8)
         for text,fn in [('Connect',self.connect),('Disconnect',self.disconnect),('Reconnect',self.reconnect_target)]: self.button(r,text,fn)
@@ -743,6 +793,7 @@ class App(tk.Tk):
             self.file_tree.heading(key,text=label); self.file_tree.column(key,width=width,stretch=False,anchor='w')
         self.file_tree.tag_configure('folder',foreground=ACCENT)
         self.file_tree.tag_configure('link',foreground=AMBER)
+        self.file_tree.tag_configure('file',foreground=TEXT)
         tree_scroll=ttk.Scrollbar(tree_frame,orient='vertical',command=self.file_tree.yview,style='Dark.Vertical.TScrollbar')
         self.file_tree.configure(yscrollcommand=tree_scroll.set)
         self.file_tree.pack(side='left',fill='both',expand=True); tree_scroll.pack(side='right',fill='y')
@@ -1066,9 +1117,23 @@ class App(tk.Tk):
         ttk.Label(self.main,text=f'ADB: {self.tools.adb or "Missing"}',wraplength=900).pack(anchor='w',pady=5)
         ttk.Label(self.main,text=f'Platform Tools: {self.tools.directory if self.tools.adb else "Missing"}',wraplength=900).pack(anchor='w',pady=5)
         r=self.row(); self.button(r,'Select Platform Tools Folder',self.choose_tools); self.button(r,'ADB Version',lambda:self.execute(['version'],device=False))
+        self.section('Appearance','Dark is the default. The theme applies after restarting the application.')
+        r=self.row(); self.theme_choice=tk.StringVar(value=self.config_data.data.get('theme','dark'))
+        ttk.Radiobutton(r,text='Dark',variable=self.theme_choice,value='dark',command=self.save_theme).pack(side='left',padx=(0,12))
+        ttk.Radiobutton(r,text='Light',variable=self.theme_choice,value='light',command=self.save_theme).pack(side='left')
         ttk.Label(self.main,text=f'Config: {self.config_data.path}\nOutput: {OUT}',wraplength=900).pack(anchor='w',pady=10)
 
-    def clear_console(self): self.console.configure(state='normal'); self.console.delete('1.0','end'); self.console.configure(state='disabled')
+    def _update_counts(self):
+        self._counts_pending=False
+        lines=int(self.console.index('end-1c').split('.')[0])-1
+        errors=len(self.console.tag_ranges('lvl_E'))//2+len(self.console.tag_ranges('err'))//2
+        warnings=len(self.console.tag_ranges('lvl_W'))//2
+        self.counts.set(f'{lines} lines · {errors} errors · {warnings} warnings')
+    def save_theme(self):
+        self.config_data.data['theme']=self.theme_choice.get(); self.config_data.save()
+        messagebox.showinfo('Appearance','Restart the application to apply the '+self.theme_choice.get()+' theme.')
+    def clear_console(self):
+        self.console.configure(state='normal'); self.console.delete('1.0','end'); self.console.configure(state='disabled'); self._update_counts()
     def copy_console(self): self.clipboard_clear(); self.clipboard_append(self.console.get('1.0','end-1c'))
     def _copy_preview(self):
         if self.preview.get()!='—':
