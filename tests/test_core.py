@@ -64,6 +64,9 @@ class CoreTests(unittest.TestCase):
         data='List of devices attached\nUSB123\tdevice product:x model:y\n10.0.0.1:5555\tunauthorized\n'
         devices=parse_devices(data)
         self.assertEqual([(x.serial,x.state) for x in devices],[('USB123','device'),('10.0.0.1:5555','unauthorized')])
+        long_listing='List of devices attached\n192.168.1.50:5555      device product:x model:IVI transport_id:2\nR58M123                offline transport_id:1\n\n'
+        self.assertEqual([(x.serial,x.state) for x in parse_devices(long_listing)],[('192.168.1.50:5555','device'),('R58M123','offline')])
+        self.assertEqual(parse_devices('* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\n'),[])
         self.assertEqual(filter_lines('touch event\nbluetooth event','touch'),'touch event')
         self.assertEqual(classify_manual(['shell','pm','clear','com.test.app']),'DESTRUCTIVE')
         self.assertEqual(classify_manual(['shell','setenforce','0']),'BLOCKED')

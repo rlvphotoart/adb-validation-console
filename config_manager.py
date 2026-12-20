@@ -6,7 +6,7 @@ from pathlib import Path
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 CONFIG = BASE / 'adb_console_config.json'
 DEFAULT = {'platform_tools': '', 'target_ip': '10.19.229.1', 'target_port': '5555',
-           'favorites': [], 'history': [], 'geometry': '1500x900', 'refresh_seconds': 12, 'theme': 'dark'}
+           'favorites': [], 'history': [], 'geometry': '1500x900', 'refresh_seconds': 12, 'theme': 'paper'}
 
 class Config:
     def __init__(self, path=CONFIG):

@@ -2,6 +2,8 @@
 
 Design/spec work only. No app code was changed for this work.
 
+> Status (December 2026): none of A/B/C below was shipped. The implemented design is **"Road map"** (paper ground, ink sidebar, road-red/yellow connection route on the Dashboard); see `THEMES`, `route_stages` and `App.dashboard_page` in `adb_validation_console.py`.
+
 | File | What |
 |---|---|
 | [AUDIT.md](AUDIT.md) | Ranked visual/UX audit of the current app |

@@ -96,13 +96,13 @@ class Device:
 
 def parse_devices(output: str) -> list[Device]:
     devices = []
+    # `adb devices` separates serial and state with a tab; `adb devices -l` pads the serial with spaces (%-22s).
     for line in output.splitlines():
-        if '\t' not in line:
+        if not line.strip() or line.startswith(('List of devices', '* ', 'adb server')):
             continue
-        serial, rest = line.split('\t', 1)
-        parts = rest.split(maxsplit=1)
-        if serial and parts:
-            devices.append(Device(serial, parts[0], parts[1] if len(parts) > 1 else ''))
+        parts = line.split(maxsplit=2)
+        if len(parts) >= 2:
+            devices.append(Device(parts[0], parts[1], parts[2] if len(parts) > 2 else ''))
     return devices
 
 
