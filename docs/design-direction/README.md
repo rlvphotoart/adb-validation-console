@@ -1,14 +1,19 @@
 # ADB Validation Console — design direction (RLV-56)
 
-Design/spec work only. No app code was changed. Nothing here is committed or pushed.
+Design/spec work only. No app code was changed for this work.
 
 | File | What |
 |---|---|
 | [AUDIT.md](AUDIT.md) | Ranked visual/UX audit of the current app |
+| [ACCESSIBILITY-AUDIT.md](ACCESSIBILITY-AUDIT.md) | Accessibility and usability audit of the current app (WCAG 2.2 AA) |
 | [DIRECTIONS.md](DIRECTIONS.md) | Three directions: tokens (WCAG-checked), type, spacing, components, icons, Tkinter feasibility, effort, risks |
 | `mockups/*.html` | 6 static mockups (Dashboard + Logs × 3), light/dark toggle |
 | `mockups/png/*.png` | 12 renders (1280×800) to show the owner |
-| `_tools/` | `gen.py` + `tokens.py` regenerate the mockups and the contrast numbers (`python3 gen.py <outdir>`) |
+| `_tools/` | `python3 gen.py <outdir>` regenerates the mockups; `python3 tokens.py` prints the contrast numbers (report-only, no failing exit) |
+
+## Subdirectories & Boundaries
+- `_tools`: [./_tools/README.md](./_tools/README.md) - Standard-library scripts that generate the six `mockups/*.html` files and print WCAG contrast ratios for the theme tokens. They are not imported by the application.
+- `mockups`: static HTML and PNG output (no code contract).
 
 ## Comparison
 
