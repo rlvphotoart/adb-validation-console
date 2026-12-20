@@ -4,11 +4,11 @@ Portable, local desktop utility for Android Automotive / IVI validation. Python 
 
 ## Interface previews
 
-These screenshots show the running macOS application in `--preview` mode. The visible **PREVIEW**, **SAMPLE DEVICE** and **[SAMPLE]** labels identify built-in sample data; no ADB commands were executed. They demonstrate the interface, not a connected Android/IVI device or completed device validation. [Screenshot provenance](docs/screenshots/README.md)
+These screenshots show the running application ("Road map" design) in `--preview` mode. The visible **SAMPLE DATA**, **PREVIEW**, **SAMPLE DEVICE** and **[SAMPLE]** labels identify built-in sample data; no ADB commands were executed. They demonstrate the interface, not a connected Android/IVI device or completed device validation. [Screenshot provenance](docs/screenshots/README.md)
 
-![ADB Validation Console Dashboard in macOS sample-preview mode](docs/screenshots/adb-dashboard-preview.jpg)
+![ADB Validation Console Dashboard in sample-preview mode](docs/screenshots/adb-dashboard-preview.jpg)
 
-**Dashboard:** connection and device overview, shortcuts for device information, log capture and validation snapshots, diagnostic presets, and the session console. The displayed target and console output are sample fixtures.
+**Dashboard:** the connection route (this laptop → ADB server → TCP/IP or USB link → device → evidence pack, each stop showing its live state), quick checks for device information, live logcat, validation snapshots and Bluetooth, the evidence table with per-check status, and the Target panel with device properties and the session console. The displayed target, route, evidence and console output are sample fixtures.
 
 ![ADB Validation Console Shell page with an unexecuted example command in sample-preview mode](docs/screenshots/adb-shell-preview.jpg)
 
@@ -78,13 +78,13 @@ This section is the code-verified contract for agents and maintainers. Each entr
 ### Local Interface & Invariants
 
 **Interface**
-- `adb_validation_console.py` is the entry point: `App(tk.Tk)`, started by `App().mainloop()`. Flags: `--preview` (sample data, no ADB commands run), `--light` / `--dark`. [adb_validation_console.py:App] [adb_validation_console.py:_saved_theme]
+- `adb_validation_console.py` is the entry point: `App(tk.Tk)`, started by `App().mainloop()`. Flags: `--preview` (sample data, no ADB commands run), `--paper` (default) / `--night`; `--light` is kept as an alias of `--paper`. [adb_validation_console.py:App] [adb_validation_console.py:_saved_theme]
 - `App.execute(args, device=True, danger='SAFE', timeout=30, filter_text='', label='')` runs one-shot ADB commands with preview, confirmation and history handling. `run_preset`, `run_manual`, history "Run Again" and the simple page actions call it. [adb_validation_console.py:App.execute]
 - Other workflows call `tools.run` / `tools.start` directly, skipping `execute`: `full_info`, device refresh, input-device discovery, `browse_remote`, `screenshot`, `capture_to_file` (bugreports), `snapshot`, `bundle` and the streams. [adb_validation_console.py:App.full_info] [adb_validation_console.py:App.snapshot] [adb_validation_console.py:App.bundle] [adb_validation_console.py:App.start_stream]
 - `App.start_stream` / `App.stop` handle the long-running streams: live logcat, getevent and screenrecord. [adb_validation_console.py:App.start_stream]
 - `App.snapshot` writes the validation snapshot; `App.bundle` builds the zipped support bundle. Both run the `SNAPSHOT` items. [adb_validation_console.py:App.snapshot] [adb_validation_console.py:App.bundle]
-- UI building blocks and constants: `Tooltip`, `Dropdown`, `ScrollPane`, `THEMES`, `OUT` (`BASE/'ADB_Output'`). [adb_validation_console.py:Tooltip] [adb_validation_console.py:THEMES] [adb_validation_console.py:OUT]
-- Module-level helpers: `risk_style`, `log_level_tag`, `filter_lines` (an invalid regex is matched literally), `classify_manual(args)` → `BLOCKED|DESTRUCTIVE|CAUTION|SAFE`, `safe_serial`, `stamp`, `clock`. [adb_validation_console.py]
+- UI building blocks and constants: `Tooltip`, `Dropdown`, `ScrollPane`, `FlatButton`, `NavItem`, `Icon` / `draw_icon` / `ICONS` (Canvas-drawn line icons), `badge`, `THEMES` (`paper`, `night`), `OUT` (`BASE/'ADB_Output'`). [adb_validation_console.py:Tooltip] [adb_validation_console.py:THEMES] [adb_validation_console.py:OUT]
+- Module-level helpers: `route_stages(state)` (pure: Dashboard connection-route stops and their `ok`/`warn`/`pending`/`fail` states), `evidence_status(...)` / `status_style`, `parse_adb_version`, `pick_font`, `theme_name`, `risk_style`, `log_level_tag`, `filter_lines` (an invalid regex is matched literally), `classify_manual(args)` → `BLOCKED|DESTRUCTIVE|CAUTION|SAFE`, `safe_serial`, `stamp`, `clock`. [adb_validation_console.py]
 - `command_library.py`: `Command` (frozen dataclass); `COMMANDS` (dict keyed by preset name); `add(...)` (tokenises a static string with `shlex.split`); `INFO_PROPS` (16 `ro.*` properties); `SNAPSHOT` (`(label, argv, needs_device)` items). Danger levels: `SAFE`, `CAUTION`, `DESTRUCTIVE`. [command_library.py:Command] [command_library.py:add]
 - `config_manager.py`: `BASE` (the EXE directory when frozen, otherwise the source directory); `CONFIG = BASE/'adb_console_config.json'`; `DEFAULT`; `Config` with `.path`, `.data`, `save()` → `bool` and `add_history(record)`. [config_manager.py:Config]
 - `platform_tools.py`: `PlatformToolsManager(configured, executable, source, cwd, which)` (the last four are injectable for tests) with `detect()`, the `directory` property (raises `FileNotFoundError` without ADB), `argv(args, serial)`, `run(args, serial, timeout=30, stop=None)` → `Result`, and `start(args, serial, binary=False)` → `Popen`. Also `Device`, `parse_devices(output)` and `friendly_error(result)`. [platform_tools.py:PlatformToolsManager]
@@ -119,7 +119,7 @@ This section is the code-verified contract for agents and maintainers. Each entr
   Anything else is `SAFE`. `tests/test_core.py` covers each level. History "Run Again" strips the recorded `-s SERIAL` and re-runs on the selected device. [adb_validation_console.py:classify_manual] [adb_validation_console.py:App.run_manual] [adb_validation_console.py:App.history_page]
 - `pull_file` (the manual remote path field) has no remote-path guard and no confirmation. Pulling a folder from the browser asks for confirmation. [adb_validation_console.py:App.pull_file] [adb_validation_console.py:App.browser_pull_selected]
 - Config loading starts from a deep copy of `DEFAULT` and silently ignores unreadable or non-dict JSON. Value types are not validated. History is newest-first and capped at 200 entries. `save()` returns `False` on `OSError` instead of raising, so a read-only folder loses settings and history but does not stop commands or closing the window. [config_manager.py:Config]
-- The theme is fixed at import. Changing it needs a restart. [adb_validation_console.py:_saved_theme]
+- The theme is fixed at import. Changing it needs a restart. Saved values from before the redesign (`dark`, `light`) start on `paper`. Fonts are not bundled: `resolve_fonts` picks the first installed family of `UI_FONTS`, `HEAD_FONTS` and `MONO_FONTS` (Barlow / Barlow Condensed / IBM Plex Mono, then platform fallbacks such as Bahnschrift, Segoe UI and Consolas on Windows). [adb_validation_console.py:_saved_theme]
 
 **Side Effects**
 - On import, `adb_validation_console.py` creates `ADB_Output/{Bugreports,Logcat,Screenshots,ScreenRecords,Pulls,Reports,SupportBundle}` under `BASE`, and reads `adb_console_config.json`. If `BASE` is not writable, this raises before the window opens. [adb_validation_console.py:OUT] [adb_validation_console.py:_saved_theme]
