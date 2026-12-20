@@ -6,6 +6,7 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ from platform_tools import PlatformToolsManager, parse_devices, friendly_error
 from remote_browser import RemoteEntry, child_path, display_size, list_command, normalize_remote_path, parent_path, parse_long_listing, safe_push_target
 
 OUT = BASE / 'ADB_Output'
+MAX_CONSOLE_LINES = 50000
 # "Pitlane" design direction (docs/design-direction/DIRECTIONS.md, direction C).
 # Tokens are WCAG-checked; risk is always shown by chip text, never colour alone.
 THEMES = {
@@ -67,12 +69,14 @@ def filter_lines(text, expression):
 
 def classify_manual(args):
     low = [x.lower() for x in args]
-    joined = ' '.join(low)
-    if any(x in joined for x in ('factory reset','format ','wipe','unlock','flash ','setenforce','rm -','rm -r','mkfs')):
+    joined = ' ' + ' '.join(low)  # leading space so ' push '/' tcpip '/' install' also match the first ADB-mode word
+    if any(x in joined for x in ('factory reset','format ','wipe','unlock','flash ','setenforce','rm -','mkfs')):
         return 'BLOCKED'
-    if any(x in joined for x in ('pm clear','uninstall','disable-user','reboot','root','unroot','logcat -c','screenrecord',' input keyevent')):
-        return 'DESTRUCTIVE' if any(x in joined for x in ('pm clear','uninstall','disable-user','reboot')) else 'CAUTION'
-    if any(x in joined for x in (' push ',' tcpip ',' install','am force-stop','monkey -p','pm enable')):
+    destructive = ('pm clear','uninstall','disable-user','reboot',' rm ',' remount',' sideload','disable-verity','enable-verity')
+    if any(x in joined for x in destructive):
+        return 'DESTRUCTIVE'
+    if any(x in joined for x in ('root','unroot','logcat -c','screenrecord',' input ',' push ',' tcpip',' install','am force-stop','monkey -p','pm enable',
+                                 'kill-server',' disconnect','settings put',' svc ')):
         return 'CAUTION'
     return 'SAFE'
 
@@ -330,10 +334,11 @@ class App(tk.Tk):
         if not folder: return
         self.tools.configured=folder
         if not self.tools.detect() or self.tools.directory.resolve()!=Path(folder).resolve():
-            # A local adb has higher priority; a selected directory must contain adb.exe.
-            if not (Path(folder)/'adb.exe').is_file():
-                messagebox.showerror('Platform Tools','Selected folder does not contain adb.exe.'); return
-            self.tools.adb=(Path(folder)/'adb.exe').resolve()
+            # A local adb has higher priority; a selected directory must contain adb.exe (Windows) or adb (macOS/Linux).
+            adb=next((Path(folder)/n for n in ('adb.exe','adb') if (Path(folder)/n).is_file()),None)
+            if not adb:
+                messagebox.showerror('Platform Tools','Selected folder does not contain adb.exe or adb.'); return
+            self.tools.adb=adb.resolve()
         self.config_data.data['platform_tools']=folder; self.config_data.save()
         self.status.set('ADB READY')
         self.refresh_devices()
@@ -377,6 +382,7 @@ class App(tk.Tk):
         serial=self.serial(False)
         d=next((d for d in self.devices if d.serial==serial),None)
         if not d:
+            self._detail_key=None
             self.connection_state.set('NO DEVICE')
             self.detail.set('Device: none  ·  Android: —  ·  Build: —  ·  Root: —  ·  SELinux: —')
             if self.page=='Files' and getattr(self,'browser_source_key',None) is not None:
@@ -384,11 +390,14 @@ class App(tk.Tk):
                 self.browse_remote(self.browser_location)
             return
         self.connection_state.set('CONNECTED' if d.state=='device' else d.state.upper())
-        ctype='TCP/IP' if ':' in serial else 'USB'
-        self.detail.set(f'Device: {serial}  ·  {ctype}  ·  {d.state}  ·  Android: …  ·  Build: …  ·  Root: …  ·  SELinux: …')
         if self.page=='Files' and getattr(self,'browser_source_key',None)!=(serial,d.state):
             self.browser_source_key=(serial,d.state)
             self.browse_remote(self.browser_location)
+        # Periodic refresh calls this every few seconds; only query the device when the selection changed or a command ran since.
+        if getattr(self,'_detail_key',None)==(serial,d.state): return
+        self._detail_key=(serial,d.state)
+        ctype='TCP/IP' if ':' in serial else 'USB'
+        self.detail.set(f'Device: {serial}  ·  {ctype}  ·  {d.state}  ·  Android: …  ·  Build: …  ·  Root: …  ·  SELinux: …')
         if d.state!='device': return
         def job():
             vals=[]
@@ -408,6 +417,8 @@ class App(tk.Tk):
         if tag: self.console.insert('end',text,tag)
         else:
             for line in text.splitlines(True): self.console.insert('end',line,log_level_tag(line))
+        if int(self.console.index('end-1c').split('.')[0])>MAX_CONSOLE_LINES:  # live logcat would otherwise grow without limit; full logs are on disk
+            self.console.delete('1.0',f'end-{MAX_CONSOLE_LINES}l')
         self.console.configure(state='disabled')
         if not getattr(self,'_counts_pending',False):
             self._counts_pending=True; self.after(250,self._update_counts)
@@ -422,6 +433,7 @@ class App(tk.Tk):
         if result.timed_out: note+='  ·  TIMEOUT'
         friendly=friendly_error(result)
         self._append(note+'\n'+(friendly+'\n' if friendly else '')+'\n','err' if result.returncode else 'meta')
+        self._detail_key=None  # a command (e.g. adb root) may have changed what the header shows
         self.config_data.add_history({'timestamp':dt.datetime.now().isoformat(timespec='seconds'),'device':self.last_device or '',
                                       'command':result.argv[1:],'exit_code':result.returncode})
         if label=='connect':
@@ -450,7 +462,7 @@ class App(tk.Tk):
         self.last_args=list(args); self.last_device=serial
         self._append(f'[{clock()}] > {display}\n','cmd')
         self.busy+=1; self.running.set('RUNNING')
-        cancel=threading.Event(); self.active_stops.append(cancel)
+        cancel=self._track()
         def job():
             try:
                 result=self.tools.run(list(args),serial,timeout,stop=cancel)
@@ -460,12 +472,17 @@ class App(tk.Tk):
                 self.ui(self._append,f'Execution failed: {e}\n','err')
                 self.ui(self._decrement)
             finally:
-                self.ui(lambda:self.active_stops.remove(cancel) if cancel in self.active_stops else None)
+                self.ui(self._release,cancel)
         self.worker(job)
 
     def _decrement(self): self.busy=max(0,self.busy-1); self.running.set('RUNNING' if self.busy or self.stream else 'IDLE')
+    def _track(self):
+        """Cancel event for a background job; Stop sets every tracked event."""
+        cancel=threading.Event(); self.active_stops.append(cancel); return cancel
+    def _release(self,cancel):
+        if cancel in self.active_stops: self.active_stops.remove(cancel)
     def run_preset(self,name):
-        c=COMMANDS[name]; self.execute(c.args,c.device,c.danger,60,c.filter_text,name)
+        c=COMMANDS[name]; self.execute(c.args,c.device,c.danger_level,60,c.filter_text,name)
 
     def stop(self):
         for event in self.active_stops: event.set()
@@ -671,6 +688,8 @@ class App(tk.Tk):
         target=self.target()
         if target: self.execute(['disconnect',target],device=False,danger='CAUTION',label='disconnect')
     def reconnect_target(self):
+        if self.preview_mode:  # calls tools.run directly, so execute()'s preview guard does not apply
+            messagebox.showinfo('Preview mode','This preview does not execute ADB commands.'); return
         target=self.target()
         if not target:return
         if not messagebox.askyesno('Reconnect target',f'Disconnect and reconnect {target}?'):return
@@ -840,7 +859,7 @@ class App(tk.Tk):
         self.preview.set(subprocess.list2cmdline(argv))
         self.browser_status.set(f'Loading {path} from {serial}…')
         self.busy+=1; self.running.set('RUNNING · FILE BROWSER')
-        cancel=threading.Event(); self.active_stops.append(cancel)
+        cancel=self._track()
         def job():
             try:
                 result=self.tools.run(args,serial,timeout=25,stop=cancel)
@@ -849,7 +868,7 @@ class App(tk.Tk):
             except Exception as e:
                 self.ui(self._browser_failed,request,str(e))
             finally:
-                self.ui(lambda:self.active_stops.remove(cancel) if cancel in self.active_stops else None)
+                self.ui(self._release,cancel)
         self.worker(job)
 
     def _browser_finished(self,request,serial,path,result,entries,skipped):
@@ -954,6 +973,7 @@ class App(tk.Tk):
         self.preview.set(subprocess.list2cmdline(self.tools.argv(['exec-out','screencap','-p'],serial)))
         self.running.set('RUNNING · SCREENSHOT'); self.busy+=1
         def job():
+            p=None
             try:
                 p=self.tools.start(['exec-out','screencap','-p'],serial,binary=True)
                 data,err=p.communicate(timeout=30)
@@ -961,7 +981,9 @@ class App(tk.Tk):
                     self.ui(self._append,f'Screenshot failed: {err.decode("utf-8","replace")}\n','err')
                 else:
                     path.write_bytes(data); self.ui(self._append,f'Screenshot saved: {path}\n','meta')
-            except Exception as e:self.ui(self._append,f'Screenshot failed: {e}\n','err')
+            except Exception as e:
+                if p and p.poll() is None: p.kill()  # e.g. timeout on a stuck device: don't leave adb running
+                self.ui(self._append,f'Screenshot failed: {e}\n','err')
             self.ui(self._decrement)
         self.worker(job)
     def start_recording(self): self.start_stream(['shell','screenrecord','/sdcard/validation_recording.mp4'],kind='recording')
@@ -1003,7 +1025,7 @@ class App(tk.Tk):
     def capture_to_file(self,args,path,serial,timeout,direct=False):
         display=subprocess.list2cmdline(self.tools.argv(args,serial)); self.preview.set(display)
         self._append(f'[{clock()}] > {display}\n','cmd'); self.busy+=1; self.running.set('RUNNING · CAPTURE')
-        cancel=threading.Event(); self.active_stops.append(cancel)
+        cancel=self._track()
         def job():
             try:
                 result=self.tools.run(args,serial,timeout,stop=cancel)
@@ -1011,7 +1033,7 @@ class App(tk.Tk):
                 self.ui(self._append,f'{result.stdout}{result.stderr}\nExit Code: {result.returncode} · Duration: {result.duration:.2f}s\nSaved: {path if path.exists() else "No output file produced"}\n','meta' if result.returncode==0 else 'err')
             except Exception as e:self.ui(self._append,f'Capture failed: {e}\n','err')
             self.ui(self._decrement)
-            self.ui(lambda:self.active_stops.remove(cancel) if cancel in self.active_stops else None)
+            self.ui(self._release,cancel)
         self.worker(job)
 
     def snapshot(self):
@@ -1021,19 +1043,22 @@ class App(tk.Tk):
         self._collection(SNAPSHOT,path,serial)
     def _collection(self,items,path,serial):
         self.busy+=1; self.running.set('RUNNING · REPORT')
-        cancel=threading.Event(); self.active_stops.append(cancel)
+        cancel=self._track()
         def job():
-            with path.open('w',encoding='utf-8') as f:
-                f.write(f'ADB Validation Console\nCaptured: {dt.datetime.now().isoformat()}\nDevice: {serial}\n')
-                for label,args,needs_device in items:
-                    if cancel.is_set(): f.write('\nCANCELLED BY USER\n'); break
-                    try:
-                        r=self.tools.run(args,serial if needs_device else None,timeout=90,stop=cancel)
-                        content=f'\n=== {label} ===\n$ {subprocess.list2cmdline(r.argv)}\n{r.stdout}{r.stderr}\nExit: {r.returncode} · Duration: {r.duration:.2f}s\n'
-                    except Exception as e: content=f'\n=== {label} ===\nERROR: {e}\n'
-                    f.write(content); self.ui(self._append,f'{label}: complete\n','meta')
-            self.ui(self._append,f'Report saved: {path}\n','meta'); self.ui(self._decrement)
-            self.ui(lambda:self.active_stops.remove(cancel) if cancel in self.active_stops else None)
+            try:
+                path.parent.mkdir(parents=True,exist_ok=True)  # the folder may have been deleted while the app was open
+                with path.open('w',encoding='utf-8') as f:
+                    f.write(f'ADB Validation Console\nCaptured: {dt.datetime.now().isoformat()}\nDevice: {serial}\n')
+                    for label,args,needs_device in items:
+                        if cancel.is_set(): f.write('\nCANCELLED BY USER\n'); break
+                        try:
+                            r=self.tools.run(args,serial if needs_device else None,timeout=90,stop=cancel)
+                            content=f'\n=== {label} ===\n$ {subprocess.list2cmdline(r.argv)}\n{r.stdout}{r.stderr}\nExit: {r.returncode} · Duration: {r.duration:.2f}s\n'
+                        except Exception as e: content=f'\n=== {label} ===\nERROR: {e}\n'
+                        f.write(content); self.ui(self._append,f'{label}: complete\n','meta')
+                self.ui(self._append,f'Report saved: {path}\n','meta')
+            except Exception as e: self.ui(self._append,f'Report failed: {e}\n','err')
+            finally: self.ui(self._decrement); self.ui(self._release,cancel)
         self.worker(job)
     def bundle(self):
         serial=self.serial()
@@ -1044,30 +1069,34 @@ class App(tk.Tk):
             ('Logcat',['logcat','-d']),('Kernel',['shell','dmesg']),('Packages',['shell','pm','list','packages']),
             ('Processes',['shell','ps','-A']),('System',['shell','getprop'])]]
         self.busy+=1; self.running.set('RUNNING · SUPPORT BUNDLE')
-        cancel=threading.Event(); self.active_stops.append(cancel)
+        cancel=self._track()
         def job():
-            manifest=[]
-            for i,(label,args,device) in enumerate(items,1):
-                if cancel.is_set(): manifest.append({'status':'cancelled'}); break
-                filename=f'{i:02d}_{re.sub("[^A-Za-z0-9_-]","_",label)}.txt'
-                try:
-                    r=self.tools.run(args,serial if device else None,timeout=90,stop=cancel)
-                    (folder/filename).write_text(f'$ {subprocess.list2cmdline(r.argv)}\nExit: {r.returncode}\n{r.stdout}\n{r.stderr}',encoding='utf-8')
-                    manifest.append({'name':label,'exit_code':r.returncode,'file':filename})
-                except Exception as e: manifest.append({'name':label,'error':str(e)})
-                self.ui(self._append,f'Bundle: {label}\n','meta')
-            bug=folder/'bugreport.zip'
-            if not cancel.is_set():
-                try:
-                    r=self.tools.run(['bugreport',str(bug)],serial,timeout=900,stop=cancel)
-                    manifest.append({'name':'Bugreport','exit_code':r.returncode,'file':bug.name if bug.exists() else None,'stderr':r.stderr})
-                except Exception as e: manifest.append({'name':'Bugreport','error':str(e)})
-            (folder/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
-            archive=folder.parent/f'SupportBundle_{folder.name}.zip'
-            with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
-                for p in folder.iterdir(): z.write(p,p.name)
-            self.ui(self._append,f'Support bundle saved: {archive}\n','meta'); self.ui(self._decrement)
-            self.ui(lambda:self.active_stops.remove(cancel) if cancel in self.active_stops else None)
+            try:
+                manifest=[]
+                for i,(label,args,device) in enumerate(items,1):
+                    if cancel.is_set(): manifest.append({'status':'cancelled'}); break
+                    filename=f'{i:02d}_{re.sub("[^A-Za-z0-9_-]","_",label)}.txt'
+                    try:
+                        r=self.tools.run(args,serial if device else None,timeout=90,stop=cancel)
+                        (folder/filename).write_text(f'$ {subprocess.list2cmdline(r.argv)}\nExit: {r.returncode}\n{r.stdout}\n{r.stderr}',encoding='utf-8')
+                        manifest.append({'name':label,'exit_code':r.returncode,'file':filename})
+                    except Exception as e: manifest.append({'name':label,'error':str(e)})
+                    self.ui(self._append,f'Bundle: {label}\n','meta')
+                bug=folder/'bugreport.zip'
+                if not cancel.is_set():
+                    try:
+                        r=self.tools.run(['bugreport',str(bug)],serial,timeout=900,stop=cancel)
+                        manifest.append({'name':'Bugreport','exit_code':r.returncode,'file':bug.name if bug.exists() else None,'stderr':r.stderr})
+                    except Exception as e: manifest.append({'name':'Bugreport','error':str(e)})
+                (folder/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+                archive=folder.parent/f'SupportBundle_{folder.name}.zip'
+                with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
+                    for p in folder.iterdir():  # bugreport.zip is already compressed: store it as-is
+                        z.write(p,p.name,compress_type=zipfile.ZIP_STORED if p.suffix=='.zip' else None)
+                shutil.rmtree(folder)  # only after the archive is complete, so a failure keeps the loose files
+                self.ui(self._append,f'Support bundle saved: {archive}\n','meta')
+            except Exception as e: self.ui(self._append,f'Support bundle failed: {e} (collected files stay in {folder})\n','err')
+            finally: self.ui(self._decrement); self.ui(self._release,cancel)
         self.worker(job)
 
     def shell_page(self):
@@ -1107,7 +1136,9 @@ class App(tk.Tk):
             ids=tree.selection(); return rows[int(ids[0])] if ids else None
         def again():
             item=selected()
-            if item: self.execute(item['command'],device=bool(item.get('device')),danger=classify_manual(item['command']),timeout=120)
+            if not item: return
+            command=item['command'][2:] if item['command'][:1]==['-s'] else item['command']  # history keeps the recorded -s SERIAL; re-run on the selected device
+            self.execute(command,device=bool(item.get('device')),danger=classify_manual(command),timeout=120)
         def copy():
             item=selected()
             if item: self.clipboard_clear(); self.clipboard_append(subprocess.list2cmdline(item['command']))
@@ -1139,8 +1170,9 @@ class App(tk.Tk):
         if self.preview.get()!='—':
             self.clipboard_clear(); self.clipboard_append(self.preview.get())
     def _copy_selection(self):
-        try: self.clipboard_clear(); self.clipboard_append(self.console.get('sel.first','sel.last'))
-        except tk.TclError: pass
+        try: text=self.console.get('sel.first','sel.last')
+        except tk.TclError: return  # no console selection: leave the clipboard (and any entry-field copy) alone
+        self.clipboard_clear(); self.clipboard_append(text)
     def save_console(self):
         path=filedialog.asksaveasfilename(initialdir=str(OUT/'Logcat'),initialfile=f'console_{stamp()}.txt',defaultextension='.txt',filetypes=[('Text','*.txt')])
         if path: Path(path).write_text(self.console.get('1.0','end-1c'),encoding='utf-8')

@@ -11,17 +11,23 @@ DEFAULT = {'platform_tools': '', 'target_ip': '10.19.229.1', 'target_port': '555
 class Config:
     def __init__(self, path=CONFIG):
         self.path = Path(path)
-        self.data = dict(DEFAULT)
+        self.data = json.loads(json.dumps(DEFAULT))  # deep copy: favorites/history lists must not be shared with DEFAULT
         try:
             loaded = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(loaded, dict): self.data.update(loaded)
         except (OSError, ValueError): pass
 
     def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix('.json.tmp')
-        temporary.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding='utf-8')
-        temporary.replace(self.path)
+        """Write atomically. Returns False instead of raising when the folder is not writable,
+        so a read-only location cannot stop command handling or closing the window."""
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_suffix('.json.tmp')
+            temporary.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(self.path)
+            return True
+        except OSError:
+            return False
 
     def add_history(self, record):
         self.data['history'] = ([record] + self.data.get('history', []))[:200]
